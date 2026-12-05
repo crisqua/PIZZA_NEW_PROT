@@ -12,5 +12,14 @@
     "build:admin": "pnpm --filter @pizza/admin-pizzarias build",
     "dev:api": "pnpm --filter @pizza/api start:dev",
     "build:api": "pnpm --filter @pizza/api build"
+  },
+  "pnpm": {
+    "overrides": {
+      "proxy-addr": ">=2.0.8",
+      "cross-spawn": ">=7.1.1",
+      "multer": ">=2.4.0",
+      "qs": ">=6.16.1",
+      "body-parser": ">=2.4.0"
+    }
   }
 }
