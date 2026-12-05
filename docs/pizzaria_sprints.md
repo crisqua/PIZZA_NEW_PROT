@@ -2196,6 +2196,114 @@ encontrado se pertencer de fato àquele tenant; o `tenantId` devolvido no
    código; não dá pra verificar nesta sessão sem acesso ao dashboard do
    Render/Supabase.
 
+## Passo a passo de implementação (detalhado, por item)
+
+Arquivos e rotas reais já confirmados nesta sessão (não suposição):
+`AuthController` (`src/auth/auth.controller.ts`) expõe `POST login`, `POST
+register`, `POST refresh`, `POST logout`, `POST verify-email`, `POST
+resend-verification`; `AuthModule` (`src/auth/auth.module.ts`) ainda não importa
+`ThrottlerModule`; `TenantsPublicController` (`src/tenants-public/tenants-public.controller.ts`)
+expõe `GET public/tenants/:slug`; o padrão de tracker nomeado vive em
+`src/common/tenant-throttler-tracker.ts`; `enableCors` com a allowlist
+`CORS_ORIGIN` está em `src/bootstrap.ts`; não existe hoje `pnpm.overrides` nem
+em `package.json` da raiz nem em `apps/api/package.json`.
+
+### 1. Overrides de dependência (Prioridade 1)
+
+1. Adicionar em `package.json` da **raiz** (overrides do pnpm se aplicam a todo
+   o workspace a partir daí, não por pacote):
+   ```json
+   "pnpm": {
+     "overrides": {
+       "proxy-addr": ">=2.0.8",
+       "cross-spawn": ">=7.1.1",
+       "multer": ">=2.4.0",
+       "qs": ">=6.16.1"
+     }
+   }
+   ```
+2. `pnpm install` na raiz; revisar o diff de `pnpm-lock.yaml` (esperado: só essas
+   4 árvores de dependência mudam de versão, nada de `express`/`@nestjs/platform-express`/
+   `argon2` muda de versão major).
+3. `pnpm audit --prod` dentro de `apps/api` — meta: 0 crítica/alta/moderada
+   (confirmar se sobra alguma residual não coberta pelos 4 overrides; se sobrar,
+   decidir then se vale mais um override ou aceitar o residual documentado).
+4. `npx tsc --noEmit` e `npx nest build` dentro de `apps/api` (typecheck already
+   varre uso de API que mudou de assinatura entre majors).
+5. Rodar a suíte e2e completa de `apps/api` (parar qualquer `pnpm dev` local
+   primeiro — todos apontam pro mesmo Supabase pooled de homolog). Atenção
+   especial a:
+   - upload de imagem (Sprint 16, usa `multer` de verdade via
+     `@nestjs/platform-express`) — testar manualmente em homolog depois também,
+     e2e não necessariamente cobre o multipart real de ponta a ponta.
+   - qualquer teste que dependa de `req.ip` (rate limiting da Sprint 15 usa
+     `proxy-addr` indiretamente via Express).
+6. Commit isolado (só `package.json` + `pnpm-lock.yaml`), sem misturar com o
+   item 2 abaixo — facilita reverter um dos dois se algo quebrar em homolog.
+
+### 2. Rate limit em auth (Prioridade 1)
+
+1. **Confirmar com o usuário** o limite exato antes de codar (trade-off já
+   registrado abaixo) — sugestão de partida: 5/min por IP em `login`, 10/min
+   em `refresh`/`register`, 20/min em `GET public/tenants/:slug` (rota pública,
+   sem custo de senha, mas ainda alvo de scraping).
+2. Criar `src/common/auth-throttler-tracker.ts` só se o tracker por IP puro
+   (padrão default do `@nestjs/throttler`) não bastar — diferente do caso de
+   `OrdersModule`, aqui não há `tenantId` autenticado ainda no momento do
+   login/refresh, então o tracker "tenant" da Sprint 15 não se aplica; IP puro
+   deve bastar pra esta sprint.
+3. Em `AuthModule`, importar `ThrottlerModule.forRoot([...])` com o mesmo
+   padrão de `limit` como função lendo env var (`AUTH_RATE_LIMIT_IP_PER_MIN` ou
+   nome equivalente), igual ao `IP_LIMIT_PER_MIN` de `OrdersModule` — pelo
+   mesmo motivo (suíte e2e roda `--runInBand`, um valor fixo capturado no boot
+   quebraria testes que fazem múltiplos logins na mesma suíte).
+4. Aplicar `@UseGuards(ThrottlerGuard)` (ou `@Throttle(...)` por rota, se os
+   3 endpoints precisarem de limites diferentes entre si) em `login`, `refresh`
+   e `register` de `AuthController`.
+5. `GET public/tenants/:slug` fica em módulo separado
+   (`TenantsPublicModule`/`tenants-public.controller.ts`) — decidir se vale
+   registrar outro `ThrottlerModule.forRoot` ali (mesmo padrão do
+   `OrdersModule`) ou se faz mais sentido um `ThrottlerModule` único e
+   compartilhado entre `AuthModule` e esse módulo; checar se os dois módulos já
+   têm alguma relação de import antes de decidir.
+6. Novo arquivo de teste `apps/api/test/auth/rate-limit.e2e-spec.ts`, no mesmo
+   molde de `test/orders/rate-limit.e2e-spec.ts` (abaixar o limite via env var
+   dentro do próprio `beforeAll` do arquivo).
+7. Rodar a suíte e2e completa de `auth/*.e2e-spec.ts` (login, refresh, logout,
+   register) depois — todos fazem múltiplos logins/refreshes em sequência hoje;
+   confirmar que nenhum estoura o novo limite sem a env var abaixada
+   especificamente pelo teste de rate limit.
+8. Commit isolado.
+
+### 3. CSRF em `/auth/refresh` e `/auth/logout` (Prioridade 2)
+
+1. Criar um guard pequeno (`src/common/same-origin.guard.ts` ou equivalente)
+   que lê `req.headers.origin` (fallback pra `sec-fetch-site: same-origin`
+   quando o navegador omite `Origin` em alguns casos) e compara contra a mesma
+   lista usada em `CORS_ORIGIN` (`bootstrap.ts`) — extrair a allowlist pra uma
+   função/constante compartilhada em vez de duplicar o parsing.
+2. Decidir o comportamento quando `Origin` está **ausente** (cliente não-
+   browser, ex.: chamada de teste via `supertest`/`curl`) — provavelmente
+   permitir passagem quando ausente (navegadores modernos sempre mandam
+   `Origin` em POST cross-site; a ausência tende a ser same-origin real ou
+   cliente não-browser legítimo), documentar essa decisão explicitamente no
+   código pra não ser lida como descuido.
+3. Aplicar o guard só em `refresh` e `logout` de `AuthController` (não nos
+   outros endpoints de auth — login/register não têm o mesmo risco porque não
+   dependem de um cookie de sessão já existente).
+4. Testes novos: `Origin` fora da allowlist → 403; `Origin` dentro da allowlist
+   → 200 normal; sem header `Origin` → comportamento decidido no passo 2,
+   testado explicitamente nos dois sentidos.
+5. Rodar a suíte e2e completa de auth de novo (supertest por padrão não manda
+   `Origin` — confirmar que os testes existentes continuam passando com a
+   regra do passo 2, ou ajustá-los a mandar o header esperado).
+
+### 4. Decisão do usuário (sem código)
+
+- P4 (repositório público/privado) e a verificação da *role* de `DATABASE_URL`
+  (Prioridade 3) não entram neste passo a passo — são decisão/infra, não
+  implementação nesta sessão.
+
 ## Trade-offs a confirmar antes de implementar
 
 - Limite exato de rate limit em login (sugestão acima, não fechado).
