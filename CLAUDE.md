@@ -112,17 +112,22 @@ nenhum item "sem número" nesse doc. Pendências abertas conhecidas:
   checagem (usando `payload.role`, sem schema novo); mismatch não rotaciona o token
   (só nega aquele refresh). 4 cenários novos em `refresh.e2e-spec.ts`, 18/18 passando.
 - **Sprint 39 — Segurança: CVEs em dependências, rate limit em auth, CSRF em
-  refresh/logout** — ⏳ plano escrito, aguardando aprovação (ver
+  refresh/logout** — 🟡 parcial, Prioridade 1 implementada em 2026-12-05 (ver
   `docs/pizzaria_sprints.md`). Origem: revisão estática de outra sessão (branch
   `docs/analise-tenant-seguranca`, trazida pra `main` como `docs/pizzaria-tenant.md`),
-  reconferida contra o código/ambiente reais nesta sessão. Confirmado: 16
-  vulnerabilidades em `pnpm audit --prod` (`proxy-addr`/`cross-spawn`/`multer`/`qs`,
-  via `express`/`@nestjs/platform-express`/`argon2`); rate limit existe só em
-  `/orders` (nada em `/auth/login`/`/auth/refresh`); CSRF em refresh/logout é real
-  mas de severidade baixa (CORS já bloqueia leitura cross-origin, só sobra
-  logout/refresh forçado, sem vazamento). Repositório confirmado público (decisão do
-  usuário, não é bug). Resolução de tenant no login reanalisada e já é segura (sem
-  ação). Prioridade 1: overrides de dependência + rate limit em auth.
+  reconferida contra o código/ambiente reais. **Implementado**: `pnpm.overrides` na
+  raiz (`proxy-addr`/`cross-spawn`/`multer`/`qs`/`body-parser`) tirou `pnpm audit
+  --prod` de 16 vulnerabilidades pra 2 altas residuais (só na CLI do Prisma, não em
+  runtime); rate limit por IP novo em `/auth/login` (5/min), `/auth/refresh` +
+  `/auth/register` (10/min) e `GET /public/tenants/:slug` (20/min), mesmo padrão
+  `ThrottlerModule` da Sprint 15, env-var-driven. Suíte e2e completa sem regressão
+  causada por isso. **Achado colateral, não desta sprint**: 6 testes de 4 arquivos
+  falham hoje de forma pré-existente porque um tenant seed antigo (`pizzaria-seed-qa`,
+  2026-08-30) já ocupa o CNPJ fixo que esses testes usam — pendente decisão do
+  usuário (apagar o seed ou trocar o CNPJ fixo pra um gerado dinamicamente). **Falta**:
+  Prioridade 2 (guard de CSRF em refresh/logout) e Prioridade 3 (confirmar *role* de
+  `DATABASE_URL`, decisão sobre repositório público) — ver passo a passo detalhado
+  na sprint.
 - Backlog sem sprint definida: pagamento online, WhatsApp, MFA, WebSocket/realtime,
   LGPD formal, pentest externo, observabilidade completa, particionamento de
   `orders`, Redis real em produção, vault de secrets dedicado, code-splitting.

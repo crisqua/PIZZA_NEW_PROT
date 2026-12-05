@@ -1,4 +1,5 @@
-import { Controller, Get, NotFoundException, Param } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Param, UseGuards } from '@nestjs/common';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import { CacheService } from '../cache/cache.service';
 import { TENANT_BRANDING_CACHE_TTL_SECONDS, tenantBrandingCacheKey } from '../common/tenant-branding-cache-key';
 import { toTenantBrandingResponse, TenantBrandingResponse } from '../common/tenant-response.util';
@@ -16,6 +17,7 @@ export class TenantsPublicController {
   ) {}
 
   @Get(':slug')
+  @UseGuards(ThrottlerGuard)
   async findBySlug(@Param('slug') slug: string): Promise<TenantBrandingResponse> {
     const key = tenantBrandingCacheKey(slug);
     const cached = await this.cache.get<TenantBrandingResponse>(key);

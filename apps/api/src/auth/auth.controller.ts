@@ -1,4 +1,5 @@
 import { Body, Controller, ForbiddenException, HttpCode, HttpStatus, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { SkipThrottle, ThrottlerGuard } from '@nestjs/throttler';
 import type { CookieOptions, Response } from 'express';
 import { requestMeta } from '../common/request-meta.util';
 import { RequestWithTenant } from '../common/types/request-with-tenant';
@@ -39,8 +40,12 @@ export class AuthController {
     private readonly emailVerification: EmailVerificationService,
   ) {}
 
+  // Sprint 39 -- so' o throttler "authLogin" se aplica aqui (ver auth.module.ts pro
+  // porque dos 2 nomes/limites separados).
   @Post('login')
   @HttpCode(HttpStatus.OK)
+  @UseGuards(ThrottlerGuard)
+  @SkipThrottle({ authRefresh: true })
   async login(@Body() dto: LoginDto, @Req() req: RequestWithTenant, @Res({ passthrough: true }) res: Response) {
     const user = await this.authService.validateCredentials(dto, requestMeta(req));
     const tokens = await this.authService.issueTokens(user);
@@ -50,6 +55,8 @@ export class AuthController {
 
   @Post('register')
   @HttpCode(HttpStatus.CREATED)
+  @UseGuards(ThrottlerGuard)
+  @SkipThrottle({ authLogin: true })
   async register(@Body() dto: RegisterDto, @Res({ passthrough: true }) res: Response) {
     const user = await this.authService.register(dto);
     const tokens = await this.authService.issueTokens(user);
@@ -59,6 +66,8 @@ export class AuthController {
 
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
+  @UseGuards(ThrottlerGuard)
+  @SkipThrottle({ authLogin: true })
   async refresh(@Body() dto: RefreshDto, @Req() req: RequestWithTenant, @Res({ passthrough: true }) res: Response) {
     const rawRefreshToken = req.cookies?.[REFRESH_COOKIE_NAME];
     if (!rawRefreshToken) {

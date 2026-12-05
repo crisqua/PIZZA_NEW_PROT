@@ -52,6 +52,12 @@ jobs:
       # apps/api/.env.example), configurados direto no Render.
       RATE_LIMIT_IP_PER_MIN: '1000'
       RATE_LIMIT_TENANT_PER_MIN: '1000'
+      # Sprint 39 -- mesmo motivo acima: login.e2e-spec.ts (e outros) fazem varios
+      # logins/refreshes em sequencia na mesma suite; producao usa valores bem menores
+      # (ver apps/api/.env.example).
+      AUTH_LOGIN_RATE_LIMIT_IP_PER_MIN: '1000'
+      AUTH_REFRESH_RATE_LIMIT_IP_PER_MIN: '1000'
+      PUBLIC_TENANT_RATE_LIMIT_IP_PER_MIN: '1000'
       AUDIT_LOG_RETENTION_SECRET: ci_only_retention_secret
 
     steps:

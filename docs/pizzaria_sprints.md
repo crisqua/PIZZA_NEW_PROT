@@ -2099,7 +2099,7 @@ direto já bloqueado.
 (login+refresh+logout juntos) contra o homolog real. `tsc --noEmit` + build limpos
 nos 3 pacotes de novo.
 
-# <span style="color:red">Sprint 39 — Segurança: dependências com CVE, rate limit em auth, CSRF em refresh/logout ⏳ PLANO, AGUARDANDO APROVAÇÃO</span>
+# <span style="color:red">Sprint 39 — Segurança: dependências com CVE, rate limit em auth, CSRF em refresh/logout 🟡 PARCIAL (Prioridade 1 implementada)</span>
 
 **Origem**: revisão estática feita por outra sessão do Claude Code (nuvem,
 `claude.ai/code`), registrada numa branch remota separada
@@ -2304,13 +2304,67 @@ em `package.json` da raiz nem em `apps/api/package.json`.
   (Prioridade 3) não entram neste passo a passo — são decisão/infra, não
   implementação nesta sessão.
 
+## Implementação da Prioridade 1 (2026-12-05)
+
+**1. Overrides de dependência** — `pnpm.overrides` adicionado em `package.json` da
+raiz: `proxy-addr>=2.0.8`, `cross-spawn>=7.1.1`, `multer>=2.4.0`, `qs>=6.16.1` e,
+descoberto já durante a execução (não estava no plano original — apareceu isolado
+depois dos outros 4 serem corrigidos, mesmo padrão de `express` pinando a versão
+vulnerável direto), **`body-parser>=2.4.0`**. `pnpm audit --prod` saiu de 16
+vulnerabilidades (2 críticas, 9 altas, 4 moderadas, 1 baixa) pra **2 altas restantes**
+(`deepmerge-ts`, `effect`) — ambas só alcançáveis via `@prisma/client > prisma >
+@prisma/config`, ou seja, só executadas pela **CLI** do Prisma (`generate`/`migrate`),
+nunca pelo processo da API em runtime; mesmo raciocínio de baixo-risco-real já usado
+pro `cross-spawn` original — não sobrescritas por risco de desalinhar a versão da
+CLI com `prisma@6.19.3` sem necessidade real. `tsc --noEmit` e `nest build` limpos;
+suíte e2e completa sem nenhuma regressão causada por esta mudança (ver nota sobre as
+2 famílias de falha pré-existentes, achadas durante esta verificação, abaixo).
+
+**2. Rate limit em auth** — mesmo padrão da Sprint 15 (`ThrottlerModule.forRoot` com
+`limit` como função lida por env var a cada requisição, nunca cacheada no boot):
+- `AuthModule` ganha 2 throttlers nomeados (`authLogin` 5/min, `authRefresh` 10/min,
+  env vars `AUTH_LOGIN_RATE_LIMIT_IP_PER_MIN`/`AUTH_REFRESH_RATE_LIMIT_IP_PER_MIN`).
+  `login` usa só `authLogin` (`@SkipThrottle({ authRefresh: true })`); `refresh` e
+  `register` usam só `authRefresh` (`@SkipThrottle({ authLogin: true })`) — limites
+  diferentes de propósito (login é manual/raro, alvo de força bruta; refresh é
+  automático, várias abas/funcionários no mesmo IP/NAT legitimamente disparam mais).
+- `TenantsPublicModule` (antes sem nenhum import) ganha seu próprio
+  `ThrottlerModule.forRoot` (throttler `ip`, 20/min, env var
+  `PUBLIC_TENANT_RATE_LIMIT_IP_PER_MIN`) aplicado em `GET public/tenants/:slug`.
+- `logout` **não** foi limitado (fora do escopo desta parte — é alvo do guard de
+  CSRF da Prioridade 2, não de rate limit por IP).
+- Valores de produção em `.env.example`; `.env` local e `.github/workflows/ci.yml`
+  sobem os 3 pra 1000 (mesmo truque dos valores de `RATE_LIMIT_IP_PER_MIN` da Sprint
+  15 — senão a suíte e2e, que faz dezenas de login/refresh em sequência, tomaria 429
+  por engano).
+- Testes novos: `test/auth/rate-limit.e2e-spec.ts` (estoura `authLogin` e confirma
+  que `authRefresh` continua livre no mesmo IP — throttlers de verdade
+  independentes) e `test/tenants/rate-limit.e2e-spec.ts` (estoura o throttler da
+  rota pública). 29/29 em `test/auth/*`, suíte completa sem regressão.
+
+**Achado colateral (não é desta sprint, registrado pra não se perder)**: a suíte
+e2e completa hoje falha de forma **determinística e pré-existente** (confirmado não
+ser causado por nenhuma mudança desta sessão — mesmas 6 falhas rodando a suíte antes
+de qualquer edição) em 6 testes de 4 arquivos (`tenants-me-isolation`,
+`admin-tenants-crud`, `admin-tenants-onboard`, `plans/admin-subscriptions`): todos
+usam o CNPJ fixo `11222333000181` em cenários de "salvar CNPJ válido", e esse CNPJ já
+pertence a um tenant seed `pizzaria-seed-qa` (criado em 2026-08-30, bem antes desta
+sessão) no banco de homolog compartilhado — qualquer teste que tente setar esse
+mesmo CNPJ noutro tenant recebe 409 de verdade (a validação de duplicidade está
+certa; é a fixture de teste que colide com dado real do ambiente). Não alterei o
+tenant seed (não é meu pra apagar sem perguntar). Fica pendente: ou trocar o CNPJ
+fixo desses 4 arquivos de teste por um gerado dinamicamente (como já faz
+`tenants-public-branding`), ou confirmar com o usuário se `pizzaria-seed-qa` pode
+ser removido do homolog.
+
 ## Trade-offs a confirmar antes de implementar
 
-- Limite exato de rate limit em login (sugestão acima, não fechado).
-- Overrides de dependência: confirmar que não há conflito de peer-deps — exige
-  instalação limpa + build + suíte completa antes de subir, já que são versões
-  diferentes das que os pacotes-pai (`express`, `@nestjs/platform-express`, `argon2`)
-  declaram oficialmente suportar.
+- ~~Limite exato de rate limit em login~~ — resolvido na implementação acima (5
+  login / 10 refresh+register / 20 tenants públicos, todos ajustáveis por env var
+  sem redeploy de código).
+- ~~Overrides de dependência: confirmar que não há conflito de peer-deps~~ —
+  resolvido: instalação limpa + `tsc --noEmit` + `nest build` + suíte e2e completa
+  sem regressão.
 - P4 (repositório público) não tem correção de código — só decisão.
 
 ## Testes a adicionar
