@@ -111,6 +111,18 @@ nenhum item "sem número" nesse doc. Pendências abertas conhecidas:
   entre os 3 apps). Corrigido: `RefreshDto` + `AuthService.refresh` ganham a mesma
   checagem (usando `payload.role`, sem schema novo); mismatch não rotaciona o token
   (só nega aquele refresh). 4 cenários novos em `refresh.e2e-spec.ts`, 18/18 passando.
+- **Sprint 39 — Segurança: CVEs em dependências, rate limit em auth, CSRF em
+  refresh/logout** — ⏳ plano escrito, aguardando aprovação (ver
+  `docs/pizzaria_sprints.md`). Origem: revisão estática de outra sessão (branch
+  `docs/analise-tenant-seguranca`, trazida pra `main` como `docs/pizzaria-tenant.md`),
+  reconferida contra o código/ambiente reais nesta sessão. Confirmado: 16
+  vulnerabilidades em `pnpm audit --prod` (`proxy-addr`/`cross-spawn`/`multer`/`qs`,
+  via `express`/`@nestjs/platform-express`/`argon2`); rate limit existe só em
+  `/orders` (nada em `/auth/login`/`/auth/refresh`); CSRF em refresh/logout é real
+  mas de severidade baixa (CORS já bloqueia leitura cross-origin, só sobra
+  logout/refresh forçado, sem vazamento). Repositório confirmado público (decisão do
+  usuário, não é bug). Resolução de tenant no login reanalisada e já é segura (sem
+  ação). Prioridade 1: overrides de dependência + rate limit em auth.
 - Backlog sem sprint definida: pagamento online, WhatsApp, MFA, WebSocket/realtime,
   LGPD formal, pentest externo, observabilidade completa, particionamento de
   `orders`, Redis real em produção, vault de secrets dedicado, code-splitting.

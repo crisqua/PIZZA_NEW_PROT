@@ -74,6 +74,7 @@ antes.
 | 36 | Painel Pizzaria — identidade do usuário + "Loja Aberta" única na sidebar | ✅ |
 | 37 | Dashboard — "Vendas Hoje"/"Ticket Médio" restritos a Dono/Financeiro | ✅ |
 | 38 | Auth — separar login por app (audience customer/staff), achado de segurança | ✅ |
+| 39 | Segurança — dependências com CVE, rate limit em auth, CSRF em refresh/logout | ⏳ (plano, aguardando aprovação) |
 
 Backlog sem sprint definida: pagamento online, notificações WhatsApp, MFA,
 WebSocket/realtime, exportação/exclusão LGPD formal, pentest externo, observabilidade
@@ -2097,6 +2098,127 @@ direto já bloqueado.
 4 cenários novos em `apps/api/test/auth/refresh.e2e-spec.ts` — 18/18 passaram
 (login+refresh+logout juntos) contra o homolog real. `tsc --noEmit` + build limpos
 nos 3 pacotes de novo.
+
+# <span style="color:red">Sprint 39 — Segurança: dependências com CVE, rate limit em auth, CSRF em refresh/logout ⏳ PLANO, AGUARDANDO APROVAÇÃO</span>
+
+**Origem**: revisão estática feita por outra sessão do Claude Code (nuvem,
+`claude.ai/code`), registrada numa branch remota separada
+(`docs/analise-tenant-seguranca`, commit `2148524`, arquivo
+`docs/pizzaria-tenant.md`, trazido pra `main` nesta sprint como referência). Essa
+revisão não rodou o app, não testou invasão e não conferiu variáveis de
+Render/Vercel/Supabase — todos os achados abaixo foram **reconferidos contra o
+código e o ambiente reais nesta sessão** antes de virar plano (alguns se confirmaram
+exatamente, um foi reavaliado com severidade menor, um foi descartado como já
+seguro).
+
+## Achados verificados
+
+**P1 — Dependências com CVE em produção (confirmado)**: `pnpm audit --prod` dentro
+de `apps/api` bate exatamente com o relatado — **16 vulnerabilidades (2 críticas, 9
+altas, 4 moderadas, 1 baixa)**. Rodando `pnpm why` em cada uma:
+- `proxy-addr@2.0.7` (crítica, IP spoofing via subnet confiável) vem de
+  `express@5.2.1` diretamente (não é escolha nossa de versão, é a dependência que o
+  próprio Express pinou) — relevante de verdade em runtime, já que `proxy-addr`
+  decide `req.ip`/`trust proxy`, usado potencialmente por rate limiting e pelo IP
+  gravado no audit log.
+- `cross-spawn` (crítica + alta, injeção de comando no Windows) vem só de
+  `argon2 > cross-env > cross-spawn` no grafo de produção — `cross-env` é usado
+  pelos scripts de instalação/build do `argon2`, nunca invocado pelo app em runtime.
+  Risco real em produção é baixo, mas a troca é barata.
+- `multer@2.2.0` (moderada: DoS por escrita órfã em disco; baixa: bypass de limite
+  de tamanho) vem de `@nestjs/platform-express@11.2.3` — usado de verdade no upload
+  de imagem (Sprint 16).
+- Pacotes `qs` (moderada, 3 CVEs) vêm de `express` também.
+
+**P2 — Rate limit só em pedidos (confirmado, é o achado mais acionável)**: grep
+em `apps/api/src` confirma `ThrottlerGuard` usado em **um único lugar**
+(`OrdersController.create`) e `ThrottlerModule.forRoot` registrado só dentro de
+`OrdersModule` (decisão deliberada da Sprint 15, documentada no código). `/auth/login`,
+`/auth/refresh`, `/auth/register` e `GET /public/tenants/:slug` **não têm nenhuma
+proteção contra força bruta** hoje.
+
+**P3 — CSRF em refresh/logout (confirmado, mas severidade reavaliada pra baixo)**:
+`refreshCookieOptions()` usa `sameSite: 'none'` em produção (necessário, front e API
+em domínios diferentes) — mas `app.enableCors()` em `bootstrap.ts` já restringe
+`origin` a uma allowlist fixa (`CORS_ORIGIN`) com `credentials: true`. Isso significa
+que um site malicioso **não consegue ler a resposta** de um `POST /auth/refresh`
+forjado (CORS bloqueia a leitura cross-origin) — não há vazamento de token. O que
+sobra é mais fraco que "roubo de sessão": um `Set-Cookie` de uma resposta cross-site
+ainda é aplicado pelo navegador da vítima independente de CORS, então uma página
+maliciosa conseguiria forçar um **logout silencioso** (`/auth/logout`) ou uma rotação
+de refresh invisível (`/auth/refresh`) em qualquer visitante com sessão ativa —
+incômodo real, não um vazamento de dado.
+
+**P4 — Repositório público (confirmado)**: `GET /repos/crisqua/PIZZA_NEW_PROT` sem
+autenticação devolve `"private": false, "visibility": "public"` — confirmado de
+verdade, não é suposição. Sem segredo encontrado (gitleaks no CI desde a Sprint 15),
+mas os docs internos (arquitetura, dimensionamento de infra, histórico de sprints)
+ficam visíveis a qualquer um. É uma decisão de produto/visibilidade, não um bug de
+código — fica registrada pra decisão do usuário, não teria sentido eu mudar
+visibilidade de repositório sozinho.
+
+**P5 — Resolução de tenant no login (descartado — já é seguro)**: reanalisando
+`AuthService.validateCredentials` (já estudado a fundo na Sprint 38): o usuário é
+sempre buscado via `tenantId_email` (chave composta única), com o `tenantId` vindo
+do `tenant` já resolvido por slug — ou seja, um registro de usuário só pode ser
+encontrado se pertencer de fato àquele tenant; o `tenantId` devolvido no
+`AuthenticatedUser` vem sempre desse mesmo registro. Não existe caminho pra
+"vazamento" de tenant no login. **Sem ação necessária neste item.**
+
+## Ações propostas
+
+### Prioridade 1 (baixo risco, fazer primeiro)
+
+1. **Overrides de dependência** (`pnpm.overrides` no `package.json` raiz ou de
+   `apps/api`) forçando `proxy-addr>=2.0.8`, `cross-spawn>=7.1.1`, `multer>=2.4.0`,
+   `qs>=6.16.1` — rodar `pnpm install` + `pnpm audit --prod` até zerar
+   crítica/alta/moderada de runtime, depois a suíte e2e completa (o upload de
+   imagem, Sprint 16, usa `multer` de verdade — não pode quebrar).
+2. **Rate limit em auth** — mesmo padrão da Sprint 15 (`ThrottlerModule` com
+   trackers nomeados), aplicado em `/auth/login`, `/auth/refresh` e
+   `GET /public/tenants/:slug`. Limite sugerido: 5/min por IP em login (bem mais
+   apertado que os 10/min de pedidos — login é alvo natural de força bruta) — **a
+   confirmar com o usuário** antes de fechar o número exato, pra não travar um
+   restaurante com vários funcionários logando do mesmo IP/rede.
+
+### Prioridade 2
+
+3. **CSRF em `/auth/refresh`/`/auth/logout`** — checar o header `Origin` (ou
+   `Sec-Fetch-Site`) contra a allowlist de `CORS_ORIGIN` antes de honrar essas 2
+   rotas. Mitigação barata, não exige token CSRF nem mudar o modelo de cookie.
+4. **Decisão do usuário**: manter o repositório público ou tornar privado? Fora do
+   escopo técnico — só levantando a pergunta.
+
+### Prioridade 3 (verificação, sem código)
+
+5. Confirmar a *role* usada em `DATABASE_URL` (deve ser um usuário de aplicação,
+   nunca `postgres`/`service_role`) — pendência de configuração de infra, não de
+   código; não dá pra verificar nesta sessão sem acesso ao dashboard do
+   Render/Supabase.
+
+## Trade-offs a confirmar antes de implementar
+
+- Limite exato de rate limit em login (sugestão acima, não fechado).
+- Overrides de dependência: confirmar que não há conflito de peer-deps — exige
+  instalação limpa + build + suíte completa antes de subir, já que são versões
+  diferentes das que os pacotes-pai (`express`, `@nestjs/platform-express`, `argon2`)
+  declaram oficialmente suportar.
+- P4 (repositório público) não tem correção de código — só decisão.
+
+## Testes a adicionar
+
+1. e2e: `/auth/login` retorna 429 depois de N tentativas do mesmo IP dentro de 1
+   minuto (mesmo padrão de `rate-limit.e2e-spec.ts` da Sprint 15, adaptado pra auth).
+2. e2e: `/auth/refresh`/`/auth/logout` com header `Origin` fora da allowlist →
+   rejeitado.
+3. Confirmar que a suíte e2e completa (que já faz dezenas de logins/refreshes em
+   sequência hoje) não estoura o novo limite — mesmo mecanismo de env var por teste
+   já usado em `RATE_LIMIT_IP_PER_MIN`/`RATE_LIMIT_TENANT_PER_MIN`.
+
+## Dependência com outras sprints
+
+**Nenhuma dura.** Reaproveita a infraestrutura de rate limit já construída na
+Sprint 15 (padrão `ThrottlerModule` + trackers nomeados).
 
 - ~~**Desempenho Sistema**~~ — ✅ implementada por completo em 2026-09-27 (itens 1 e 2).
 - **Sprint 15** — 🟡 código 100% implementado em 2026-10-01 (rate limiting, gitleaks,
