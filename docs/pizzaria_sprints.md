@@ -74,7 +74,7 @@ antes.
 | 36 | Painel Pizzaria — identidade do usuário + "Loja Aberta" única na sidebar | ✅ |
 | 37 | Dashboard — "Vendas Hoje"/"Ticket Médio" restritos a Dono/Financeiro | ✅ |
 | 38 | Auth — separar login por app (audience customer/staff), achado de segurança | ✅ |
-| 39 | Segurança — dependências com CVE, rate limit em auth, CSRF em refresh/logout | ⏳ (plano, aguardando aprovação) |
+| 39 | Segurança — dependências com CVE, rate limit em auth, CSRF em refresh/logout | 🟡 (Prioridade 1 implementada; P2/P3 aguardando aprovação) |
 
 Backlog sem sprint definida: pagamento online, notificações WhatsApp, MFA,
 WebSocket/realtime, exportação/exclusão LGPD formal, pentest externo, observabilidade
